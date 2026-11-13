@@ -1,0 +1,43 @@
+# EORE ML Game Therapy
+
+## Project layout
+
+- `emotion_graph.py` contains the reusable `Emotion` and `EmotionGraph` classes.
+- `emotion_classifier.py` contains local Qwen 3 inference and score validation.
+- `data/comments.csv` contains the collected YouTube comments.
+- `data/labeled_emotions.csv` is a header-only template for human-rated examples.
+- `data/youtube_comments.xlsx` is the spreadsheet copy of the source data.
+- `notebooks/` contains the project notebooks.
+
+## Notebook setup
+
+Open notebooks from the `notebooks` folder. The graph notebook imports the
+classes from `emotion_graph.py`; the data notebook reads from `data/`.
+
+## Emotion labels
+
+Add one labeled example per row to `data/labeled_emotions.csv`. Use numeric
+valence and arousal scores from `-1` to `1`, where valence ranges from very
+unpleasant to very pleasant and arousal ranges from very calm to very energized.
+The template is intentionally empty until examples have been labeled.
+
+## Qwen 3 inference
+
+`Qwen3EmotionClassifier` defaults to `Qwen/Qwen3-0.6B`. Install compatible
+versions of PyTorch and Transformers in the active Python environment before
+loading the model. The first run downloads the model; subsequent runs can use
+the cached files. For example:
+
+```python
+from emotion_classifier import Qwen3EmotionClassifier
+from emotion_graph import EmotionGraph
+
+classifier = Qwen3EmotionClassifier()
+graph = EmotionGraph()
+classifier.add_to_graph("I am excited about the weekend!", graph)
+graph.show()
+```
+
+The classifier returns normalized valence/arousal scores and maps them to the
+graph's `[-100, 100]` coordinates. It performs inference; it does not fine-tune
+the model.
