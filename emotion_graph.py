@@ -34,6 +34,10 @@ class EmotionGraph:
         self.y_axis_name = y_axis_name
         self._next_pid = 1
         self._selected_emotion = None
+        self._x_filter_operator = "any"
+        self._x_filter_threshold = 0.0
+        self._y_filter_operator = "any"
+        self._y_filter_threshold = 0.0
         self.RADIUS = 100
         self.fig, self.ax = plt.subplots(figsize=(8, 8))
         self.fig.patch.set_facecolor("black")
@@ -146,8 +150,11 @@ class EmotionGraph:
     def _refresh_points(self):
         offsets = [
             (emotion.x, emotion.y)
-            if self._selected_emotion is None
-            or emotion is self._selected_emotion
+            if self._matches_filters(emotion)
+            and (
+                self._selected_emotion is None
+                or emotion is self._selected_emotion
+            )
             else (np.nan, np.nan)
             for emotion in self.emotion_list
         ]
@@ -155,6 +162,17 @@ class EmotionGraph:
         if self.emotion_list:
             self.points.set_sizes([emotion.size for emotion in self.emotion_list])
             self.points.set_color([emotion.color for emotion in self.emotion_list])
+
+    def _matches_filters(self, emotion):
+        for value, operator, threshold in (
+            (emotion.x, self._x_filter_operator, self._x_filter_threshold),
+            (emotion.y, self._y_filter_operator, self._y_filter_threshold),
+        ):
+            if operator == "gt" and value <= threshold:
+                return False
+            if operator == "lt" and value >= threshold:
+                return False
+        return True
 
     def _show_emotion(self, emotion):
         sector, level = self.find_emotion_sector_level(emotion)
@@ -216,3 +234,120 @@ class EmotionGraph:
 
     def show(self):
         plt.show()
+
+    def show_interactive(self):
+        import ipywidgets as widgets
+        from IPython.display import display
+
+        graph_output = widgets.Output()
+        with graph_output:
+            display(self.fig)
+
+        id_input = widgets.IntText(
+            description="Emotion ID:",
+            value=1,
+            layout=widgets.Layout(width="220px"),
+        )
+        search_button = widgets.Button(
+            description="Search",
+            button_style="primary",
+            icon="search",
+        )
+        search_status = widgets.Label()
+
+        x_operator = widgets.Dropdown(
+            options=[
+                ("Any", "any"),
+                ("Greater than", "gt"),
+                ("Less than", "lt"),
+            ],
+            value=self._x_filter_operator,
+            description=f"{self.x_axis_name}:",
+            layout=widgets.Layout(width="220px"),
+        )
+        x_threshold = widgets.FloatSlider(
+            min=-self.RADIUS,
+            max=self.RADIUS,
+            step=1,
+            value=self._x_filter_threshold,
+            continuous_update=False,
+            readout_format=".0f",
+            description="Threshold:",
+        )
+        y_operator = widgets.Dropdown(
+            options=[
+                ("Any", "any"),
+                ("Greater than", "gt"),
+                ("Less than", "lt"),
+            ],
+            value=self._y_filter_operator,
+            description=f"{self.y_axis_name}:",
+            layout=widgets.Layout(width="220px"),
+        )
+        y_threshold = widgets.FloatSlider(
+            min=-self.RADIUS,
+            max=self.RADIUS,
+            step=1,
+            value=self._y_filter_threshold,
+            continuous_update=False,
+            readout_format=".0f",
+            description="Threshold:",
+        )
+        filter_status = widgets.Label()
+
+        def apply_filters(_=None):
+            self._x_filter_operator = x_operator.value
+            self._x_filter_threshold = x_threshold.value
+            self._y_filter_operator = y_operator.value
+            self._y_filter_threshold = y_threshold.value
+            self._selected_emotion = None
+            self.annotation.set_visible(False)
+            self._refresh_points()
+            visible_count = sum(
+                self._matches_filters(emotion) for emotion in self.emotion_list
+            )
+            filter_status.value = (
+                f"Showing {visible_count} of {len(self.emotion_list)} emotions"
+            )
+            self.fig.canvas.draw_idle()
+
+        def search_emotion(_):
+            emotion = next(
+                (
+                    candidate
+                    for candidate in self.emotion_list
+                    if candidate.pid == id_input.value
+                ),
+                None,
+            )
+            if emotion is None:
+                search_status.value = f"No emotion found with ID {id_input.value}."
+                return
+
+            x_operator.value = "any"
+            y_operator.value = "any"
+            self._selected_emotion = emotion
+            self._refresh_points()
+            self._show_emotion(emotion)
+            search_status.value = f"Found emotion ID {emotion.pid}."
+            self.fig.canvas.draw_idle()
+
+        search_button.on_click(search_emotion)
+        for control in (x_operator, x_threshold, y_operator, y_threshold):
+            control.observe(apply_filters, names="value")
+
+        apply_filters()
+        controls = widgets.VBox(
+            [
+                widgets.HBox([id_input, search_button]),
+                search_status,
+                widgets.HBox([x_operator, x_threshold]),
+                widgets.HBox([y_operator, y_threshold]),
+                filter_status,
+            ]
+        )
+        tabs = widgets.Tab(children=[graph_output, controls])
+        tabs.set_title(0, "Graph")
+        tabs.set_title(1, "Search & Filters")
+        display(tabs)
+        return tabs

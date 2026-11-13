@@ -4,15 +4,30 @@
 
 - `emotion_graph.py` contains the reusable `Emotion` and `EmotionGraph` classes.
 - `emotion_classifier.py` contains local Qwen 3 inference and score validation.
-- `data/comments.csv` contains the collected YouTube comments.
+- `data/youtube_comments.csv` contains the collected YouTube comments.
+- `data/literary_sentences_2000.csv` contains 200 sampled passages from each of
+  ten Project Gutenberg books.
 - `data/labeled_emotions.csv` is a header-only template for human-rated examples.
 - `data/youtube_comments.xlsx` is the spreadsheet copy of the source data.
-- `notebooks/` contains the project notebooks.
+- `notebooks/` contains the data retrieval scripts and inspection notebooks.
 
 ## Notebook setup
 
 Open notebooks from the `notebooks` folder. The graph notebook imports the
-classes from `emotion_graph.py`; the data notebook reads from `data/`.
+classes from `emotion_graph.py`; the inspection notebooks read CSV files from
+`data/`.
+
+## Dataset generation
+
+Run `python "notebooks/Literature Sentence Data.py"` to download ten public
+domain books from Project Gutenberg and write the reproducible, 2,000-row
+sample to `data/literary_sentences_2000.csv`. Pass `--seed` to change the
+random sample or `--output` to choose another CSV path.
+
+Run `python "notebooks/YouTube Dataset Compilation.py" VIDEO_URL` to retrieve
+comments and replies. Set the `YOUTUBE_API_KEY` environment variable first;
+the script writes to `data/youtube_comments.csv` by default. Use `--output`,
+`--min-likes`, and `--min-rows` to customize the export.
 
 ## Emotion labels
 
