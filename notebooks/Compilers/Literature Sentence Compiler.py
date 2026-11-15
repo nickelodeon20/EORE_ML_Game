@@ -9,7 +9,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUTPUT = PROJECT_ROOT / "data" / "literary_sentences_2000.csv"
 SAMPLES_PER_BOOK = 200
 OUTPUT_COLUMNS = ["statement_id", "text", "length", "title", "genre"]

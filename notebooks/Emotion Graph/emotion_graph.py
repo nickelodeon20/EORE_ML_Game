@@ -6,13 +6,67 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 
+def confidence_to_marker_size(
+    valence_confidence,
+    arousal_confidence,
+    min_size=20,
+    max_size=200,
+):
+    """Map average 0-100 axis confidence to a smaller, clearer marker."""
+    confidence_values = (valence_confidence, arousal_confidence)
+    if any(
+        isinstance(value, bool)
+        or not isinstance(value, (int, float, np.number))
+        or not np.isfinite(value)
+        or not 0 <= value <= 100
+        for value in confidence_values
+    ):
+        raise ValueError("Axis confidences must be finite numbers in [0, 100]")
+    if (
+        isinstance(min_size, bool)
+        or isinstance(max_size, bool)
+        or not np.isfinite(min_size)
+        or not np.isfinite(max_size)
+        or min_size <= 0
+        or max_size < min_size
+    ):
+        raise ValueError("Marker sizes must be finite, positive, and ordered")
+
+    average_confidence = (float(valence_confidence) + float(arousal_confidence)) / 2
+    return max_size - (average_confidence / 100) * (max_size - min_size)
+
+
 class Emotion:
-    def __init__(self, x=0, y=0, color="", size=50, source_data=None):
+    def __init__(
+        self,
+        x=0,
+        y=0,
+        color="",
+        size=None,
+        source_data=None,
+        embedding=None,
+        valence_confidence=None,
+        arousal_confidence=None,
+        statement_id=None,
+    ):
+        if (valence_confidence is None) != (arousal_confidence is None):
+            raise ValueError("Both axis confidence values must be provided together")
+
         self.x = x
         self.y = y
         self.color = color
+        if size is None:
+            size = (
+                confidence_to_marker_size(valence_confidence, arousal_confidence)
+                if valence_confidence is not None
+                else 50
+            )
         self.size = size
         self.source_data = source_data
+        self.embedding = embedding
+        self.valence_confidence = valence_confidence
+        self.arousal_confidence = arousal_confidence
+        self.statement_id = statement_id
         self.artist = None
 
     def draw(self, ax):
@@ -122,6 +176,22 @@ class EmotionGraph:
         self._refresh_points()
         return emotion
 
+    def add_emotions(self, emotions):
+        """Add multiple emotions with one graph refresh."""
+        emotions = list(emotions)
+        if len({id(emotion) for emotion in emotions}) != len(emotions):
+            raise ValueError("Emotion is duplicated in the input")
+        if any(emotion in self.emotion_list for emotion in emotions):
+            raise ValueError("Emotion is already on this Graph")
+
+        for emotion in emotions:
+            emotion.pid = self._next_pid
+            self._next_pid += 1
+            self.emotion_list.append(emotion)
+        if emotions:
+            self._refresh_points()
+        return emotions
+
     def remove_emotion(self, emotion):
         if emotion not in self.emotion_list:
             raise ValueError("Emotion is not present in this Graph")
@@ -181,9 +251,26 @@ class EmotionGraph:
             source = source[:197] + "..."
 
         self.annotation.xy = (emotion.x, emotion.y)
+        statement_id = (
+            f"Statement ID: {emotion.statement_id}\n"
+            if emotion.statement_id is not None
+            else ""
+        )
+        confidence = ""
+        if emotion.valence_confidence is not None:
+            average_confidence = (
+                emotion.valence_confidence + emotion.arousal_confidence
+            ) / 2
+            confidence = (
+                f"Confidence: valence {emotion.valence_confidence:g}, "
+                f"arousal {emotion.arousal_confidence:g}, "
+                f"average {average_confidence:g}\n"
+            )
         self.annotation.set_text(
             f"ID: {emotion.pid}\n"
+            f"{statement_id}"
             f"Sector: {sector}, Level: {level}\n"
+            f"{confidence}"
             f"Source: {source}"
         )
         self.annotation.set_visible(True)
@@ -223,8 +310,51 @@ class EmotionGraph:
         level = min(int(radius // 20), 4)
         return sector, level
 
-    def nearest_emotions():
-        pass
+    def nearest_emotions(self, emotion, n=5):
+        """Return the n closest embedded emotions and their cosine similarities."""
+        if emotion not in self.emotion_list:
+            raise ValueError("Emotion is not present in this Graph")
+        if isinstance(n, bool) or not isinstance(n, (int, np.integer)) or n < 1:
+            raise ValueError("n must be a positive integer")
+        if emotion.embedding is None:
+            raise ValueError("Emotion does not have an embedding")
+
+        query = np.asarray(emotion.embedding, dtype=float).reshape(-1)
+        if (
+            query.size == 0
+            or not np.isfinite(query).all()
+            or np.linalg.norm(query) == 0
+        ):
+            raise ValueError("Emotion embedding must be finite and non-zero")
+
+        candidates = []
+        vectors = []
+        norms = []
+        for candidate in self.emotion_list:
+            if candidate is emotion or candidate.embedding is None:
+                continue
+            vector = np.asarray(candidate.embedding, dtype=float).reshape(-1)
+            if vector.shape != query.shape:
+                raise ValueError("Emotion embeddings must have matching dimensions")
+            norm = np.linalg.norm(vector)
+            if not np.isfinite(vector).all() or norm == 0:
+                raise ValueError("Emotion embeddings must be finite and non-zero")
+            candidates.append(candidate)
+            vectors.append(vector)
+            norms.append(norm)
+
+        if not candidates:
+            return []
+
+        similarities = (np.asarray(vectors) @ query) / (
+            np.asarray(norms) * np.linalg.norm(query)
+        )
+        ranked = sorted(
+            zip(candidates, similarities),
+            key=lambda result: result[1],
+            reverse=True,
+        )
+        return [(candidate, float(similarity)) for candidate, similarity in ranked[:n]]
 
     def group_emotions(self):
         groups = defaultdict(list)
