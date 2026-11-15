@@ -1,0 +1,223 @@
+NVIDIA PC Setup Guide
+=====================
+
+Purpose
+-------
+This guide helps move and run the EORE ML Game emotion-estimation workflow on
+another Windows PC with an NVIDIA GPU. It covers VS Code extensions, project
+transfer, CUDA/PyTorch setup, resuming saved work, and validation.
+
+
+1. Relevant VS Code extensions
+------------------------------
+Install these extensions in VS Code on the NVIDIA PC:
+
+Core:
+  ms-python.python
+  ms-python.vscode-python-envs
+  ms-python.vscode-pylance
+  ms-toolsai.jupyter
+  ms-toolsai.jupyter-renderers
+
+Optional:
+  ms-toolsai.jupyter-keymap
+  ms-toolsai.vscode-jupyter-cell-tags
+  ms-toolsai.vscode-jupyter-slideshow
+  ms-python.debugpy
+  eamodio.gitlens
+  ms-toolsai.datawrangler
+
+Install the core extensions from PowerShell:
+
+  code --install-extension ms-python.python
+  code --install-extension ms-python.vscode-python-envs
+  code --install-extension ms-python.vscode-pylance
+  code --install-extension ms-toolsai.jupyter
+  code --install-extension ms-toolsai.jupyter-renderers
+
+Copilot/Copilot Chat is optional for running the project. It was not present in
+the extension list queried on the original PC; install it separately if you
+want Copilot assistance on the new PC.
+
+VS Code extensions are separate from Python packages. The notebook needs
+ipykernel and the listed Python libraries in its selected environment.
+
+
+2. Transfer the project
+-----------------------
+The configured GitHub remote on the original PC is:
+
+  https://github.com/nickelodeon20/EORE_ML_Game
+
+GitHub is convenient for code, but only committed and pushed changes are
+available to clone. Before using GitHub:
+
+  1. Review `git status` in VS Code Source Control.
+  2. Review staged and unstaged changes.
+  3. Commit and push only the intended project changes.
+  4. Do not stage everything blindly: generated results and caches may be
+     untracked, and may not belong in the repository.
+
+If you need the exact current working copy, including uncommitted edits, copy
+the project folder using USB, OneDrive, or a ZIP instead. Do not include
+credentials, access tokens, or private annotations unless there is a specific
+secure reason to transfer them.
+
+Keep the existing project folder structure, especially:
+
+  notebooks\Model\Emotion Estimation Model.ipynb
+  notebooks\Model\emotion_classifier.py
+  notebooks\Emotion Graph\emotion_graph.py
+  data\literary_sentences_2000.csv
+
+To resume existing scoring rather than start over, also copy these files into
+the new project's `data` folder if they exist:
+
+  data\literary_sentences_200_sample_embeddings.npz
+  data\literary_sentences_200_sample_3runs.progress.csv
+
+The progress CSV is the resume source. Check its current row count before
+transferring; the count can change as more work is saved. The embedding archive
+can be reused when its model name, statement IDs, and text hashes match the
+selected sample. The final scored CSV is written after scoring completes; do
+not treat a partial/older scored CSV as the resume checkpoint.
+
+
+3. Install NVIDIA drivers and prepare Python
+--------------------------------------------
+  1. Install or update the NVIDIA graphics driver from NVIDIA's official site.
+  2. Open PowerShell and run `nvidia-smi`. Confirm it lists the GPU and driver.
+  3. Install Python 3.11 if it is not already available.
+  4. From the project root, create and activate a virtual environment:
+
+       py -3.11 -m venv .venv
+       .\.venv\Scripts\Activate.ps1
+       python -m pip install --upgrade pip
+
+  5. Install a PyTorch build that matches the PC, Python, Windows, and driver
+     using the official PyTorch selector:
+
+       https://pytorch.org/get-started/locally/
+
+     Install PyTorch before the other libraries. Do not use a generic
+     installation command that might replace the selected CUDA-enabled
+     PyTorch build. A separate CUDA Toolkit installation is generally not
+     needed for prebuilt PyTorch packages; use the PyTorch instructions and
+     install the NVIDIA driver.
+
+  6. Install the remaining notebook dependencies:
+
+       python -m pip install transformers "jinja2>=3.1.6" numpy pandas matplotlib ipywidgets ipykernel jupyter
+
+The notebook currently has a package-install cell. Make sure it does not
+reinstall a generic PyTorch build over the GPU-enabled one. Install only
+missing non-PyTorch packages from that cell, or use the exact PyTorch command
+recommended by the selector.
+
+
+4. Verify the GPU and notebook environment
+-------------------------------------------
+In the activated virtual environment, run:
+
+  python -c "import torch; print('torch:', torch.__version__); print('CUDA build:', torch.version.cuda); print('CUDA available:', torch.cuda.is_available()); print('GPU:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'none')"
+
+Do not start a long scoring run unless `CUDA available` is True and the
+expected NVIDIA GPU is listed. If it is False, report the exact output and
+check the driver, selected Python environment, and PyTorch build.
+
+In VS Code:
+
+  1. Open the project folder.
+  2. Open the emotion-estimation notebook.
+  3. Select `.venv` as the notebook kernel.
+  4. Restart the kernel after changing or installing packages.
+  5. Run the setup/import cell.
+  6. Instantiate the classifier and confirm `classifier.device` is `cuda`.
+  7. Test one short classification and one embedding before starting the full
+     scoring cell.
+
+The classifier automatically selects CUDA when PyTorch reports that CUDA is
+available. Its embedding conversion explicitly casts to float before
+converting to NumPy, which avoids the BFloat16-to-NumPy error seen previously.
+Do not change model precision unless an observed GPU compatibility error
+requires it.
+
+The first run on a new PC may download Qwen/Qwen3-0.6B from Hugging Face.
+Subsequent runs can use the local Hugging Face cache on that PC. A network
+warning that falls back to a cached model revision may delay startup, but it
+does not normally slow inference after the model is loaded.
+
+
+5. Resume scoring and finish the analysis
+-----------------------------------------
+The scoring cell is configured for a seeded sample of 200 statements and
+three runs (up to 600 predictions). It validates the saved progress by model,
+prompt version, statement ID, and text hash, then skips completed
+statement/run pairs. The embedding cache is also checked and reused when valid.
+
+Run the scoring cell and watch its progress messages. It reports the selected
+device, embedding-cache status, saved prediction count, checkpoints, and an
+estimated time remaining. Progress is written periodically to:
+
+  data\literary_sentences_200_sample_3runs.progress.csv
+
+After all runs complete, the notebook writes:
+
+  data\literary_sentences_200_sample_3runs.csv
+  data\literary_sentences_200_sample_pairwise_similarity.csv
+  data\literary_sentences_200_sample_similarity_summary.csv
+
+Before graphing, verify that the scored CSV contains the expected rows and
+run IDs. Then run the comparison/graph cell. If the interactive graph widgets
+do not render in VS Code, confirm `ipywidgets` is installed in the selected
+kernel and try restarting the kernel.
+
+The three runs use deterministic decoding (`do_sample=False`), so repeating
+identical inputs/prompts may produce identical results. To test prompt
+robustness, use different prompt versions on a smaller subset rather than
+assuming identical repeated runs measure uncertainty.
+
+
+6. Alternatives and performance notes
+-------------------------------------
+The Intel Arc/Iris graphics on the original PC were not available to its
+PyTorch CUDA or XPU backends. The NVIDIA PC should be faster if its driver and
+CUDA-enabled PyTorch build are correctly configured.
+
+If GPU use is unavailable, do not unknowingly run all 600 sequential model
+generations on CPU. For a pilot, reduce the sample size or use one run. For
+the full experiment, consider batching classifications after validating a
+small batch, or use an inference runtime compatible with the installed GPU.
+
+Google Colab is another option, but free GPU availability and usage limits
+vary, and runtimes can end. If using Colab, transfer the source files and data
+into the same folder structure and persist the progress CSV and embeddings
+outside the temporary runtime.
+
+
+7. Copyable prompt for Copilot on the NVIDIA PC
+------------------------------------------------
+Set up this existing EORE_ML_Game project on this Windows PC to run the
+Emotion Estimation Model notebook using the available NVIDIA GPU.
+
+First inspect the repository structure, Git status, notebook, Python files,
+and data files. Preserve existing user changes. Do not stage or commit files,
+upload credentials, or replace project data without asking.
+
+Use an isolated Python 3.11 environment. Check `nvidia-smi`, then install
+PyTorch using the official PyTorch selector for this PC's Windows, Python, and
+NVIDIA driver. Install Transformers, Jinja2 >= 3.1.6, NumPy, pandas,
+Matplotlib, ipywidgets, and ipykernel. Do not let the notebook's generic
+`pip install torch` cell replace the selected CUDA-enabled PyTorch build.
+
+Select the new environment as the notebook kernel and verify
+`torch.cuda.is_available()`, the GPU name, and `classifier.device`. Stop before
+any long run if CUDA is unavailable, and report the exact diagnostic output.
+Run one small `classify()` and `embed_text()` smoke test first.
+
+Use the existing literary CSV, embedding cache, and progress CSV if available.
+Validate the checkpoint's model name, prompt version, statement IDs, and text
+hashes. Preserve the folder layout. Run the scoring cell and confirm that it
+resumes completed statement/run pairs, reports progress, and writes the final
+CSV. Then run the similarity and graph analysis. Report all setup changes and
+validation results; do not commit anything.
