@@ -6,8 +6,14 @@ Install ``torch`` and ``transformers`` to load a local Hugging Face model.
 import json
 import math
 import re
+import sys
+from pathlib import Path
 
 import numpy as np
+
+EMOTION_GRAPH_DIR = Path(__file__).resolve().parents[1] / "Emotion Graph"
+if str(EMOTION_GRAPH_DIR) not in sys.path:
+    sys.path.insert(0, str(EMOTION_GRAPH_DIR))
 
 from emotion_graph import Emotion
 
@@ -34,7 +40,7 @@ def cosine_similarity(embedding_a, embedding_b):
 
 
 def parse_emotion_scores(response):
-    """Parse and validate Qwen output containing valence and arousal in [-1, 1]."""
+    """Parse and validate ratings and confidence values from a Qwen response."""
     match = re.search(r"\{[^{}]*\}", response, flags=re.DOTALL)
     if match is None:
         raise ValueError("Model response did not contain a JSON object")
@@ -52,6 +58,15 @@ def parse_emotion_scores(response):
         value = float(value)
         if not math.isfinite(value) or not -1 <= value <= 1:
             raise ValueError(f"{axis} must be a finite number in [-1, 1]")
+        scores[axis] = value
+
+    for axis in ("valence_confidence", "arousal_confidence"):
+        value = result.get(axis)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{axis} must be a number")
+        value = float(value)
+        if not math.isfinite(value) or not 0 <= value <= 100:
+            raise ValueError(f"{axis} must be a finite number in [0, 100]")
         scores[axis] = value
     return scores
 
@@ -88,8 +103,12 @@ class Qwen3EmotionClassifier:
                     "Estimate the emotional valence and arousal expressed by the "
                     "text. Valence is -1 (very unpleasant) to +1 (very pleasant). "
                     "Arousal is -1 (very calm/low energy) to +1 "
-                    "(very energized/high energy). Return only JSON with numeric "
-                    '"valence" and "arousal" values in [-1, 1].'
+                    "(very energized/high energy). For each estimate, report your "
+                    "self-assessed confidence from 0 (not confident) to 100 "
+                    "(highly confident). Confidence is a subjective self-report, "
+                    "not a calibrated probability. Return only JSON with numeric "
+                    '"valence" and "arousal" values in [-1, 1], and numeric '
+                    '"valence_confidence" and "arousal_confidence" values in [0, 100].'
                 ),
             },
             {
@@ -141,14 +160,14 @@ class Qwen3EmotionClassifier:
             mask = inputs["attention_mask"].unsqueeze(-1).to(token_embeddings.dtype)
             embedding = (token_embeddings * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1)
 
-        return embedding[0].detach().cpu().numpy()
+        return embedding[0].detach().float().cpu().numpy()
 
     def embedding_cosine_similarity(self, text_a, text_b):
         """Compare two texts using this model's mean-pooled hidden states."""
         return cosine_similarity(self.embed_text(text_a), self.embed_text(text_b))
 
-    def classify_to_emotion(self, text, color="white", size=50):
-        """Return a graph Emotion, scaling normalized scores to [-100, 100]."""
+    def classify_to_emotion(self, text, color="white", size=None, embedding=None):
+        """Return a graph Emotion, scaling scores to [-100, 100]."""
         scores = self.classify(text)
         return Emotion(
             x=100 * scores["valence"],
@@ -156,9 +175,17 @@ class Qwen3EmotionClassifier:
             color=color,
             size=size,
             source_data=text,
+            embedding=embedding,
+            valence_confidence=scores["valence_confidence"],
+            arousal_confidence=scores["arousal_confidence"],
         )
 
-    def add_to_graph(self, text, graph, color="white", size=50):
+    def add_to_graph(self, text, graph, color="white", size=None, embedding=None):
         """Classify text and add its point to an existing EmotionGraph."""
-        emotion = self.classify_to_emotion(text, color=color, size=size)
+        emotion = self.classify_to_emotion(
+            text,
+            color=color,
+            size=size,
+            embedding=embedding,
+        )
         return graph.add_emotion(emotion)

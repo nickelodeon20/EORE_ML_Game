@@ -1,0 +1,2 @@
+run_id,pair_count,pairs_with_defined_rating_cosine,spearman_embedding_vs_rating_cosine,spearman_embedding_vs_negative_emotion_distance
+1,4950,3828,0.03800465489075507,0.09433815849397102
