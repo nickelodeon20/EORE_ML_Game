@@ -15,10 +15,88 @@ EMOTION_GRAPH_DIR = Path(__file__).resolve().parents[1] / "Emotion Graph"
 if str(EMOTION_GRAPH_DIR) not in sys.path:
     sys.path.insert(0, str(EMOTION_GRAPH_DIR))
 
-from emotion_graph import Emotion
+from emotion_graph import CIRCUMPLEX_REFERENCE_EMOTIONS, Emotion
 
 
 DEFAULT_MODEL = "Qwen/Qwen3-0.6B"
+REFERENCE_EMOTION_LABELS = frozenset(
+    label for label, _ in CIRCUMPLEX_REFERENCE_EMOTIONS
+)
+VALID_EMOTION_LABELS = REFERENCE_EMOTION_LABELS | {"neutral"}
+
+
+def _build_emotion_wedge_rubric():
+    wedge_anchors = [[] for _ in range(8)]
+    for label, angle_degrees in CIRCUMPLEX_REFERENCE_EMOTIONS:
+        wedge_anchors[int(angle_degrees // 45)].append((label, angle_degrees))
+
+    rubric_lines = []
+    for wedge_index, anchors in enumerate(wedge_anchors):
+        start_angle = wedge_index * 45
+        end_angle = start_angle + 45
+        midpoint = math.radians(start_angle + 22.5)
+        valence_direction = (
+            "pleasant" if math.cos(midpoint) > 0 else "unpleasant"
+        )
+        arousal_direction = (
+            "activated" if math.sin(midpoint) > 0 else "deactivated"
+        )
+        anchor_descriptions = []
+        for label, angle_degrees in anchors:
+            angle = math.radians(angle_degrees)
+            anchor_descriptions.append(
+                f"{label} at {angle_degrees} degrees "
+                f"(valence={math.cos(angle):+.3f}, "
+                f"arousal={math.sin(angle):+.3f})"
+            )
+        rubric_lines.append(
+            f"{start_angle}-{end_angle} degrees "
+            f"({valence_direction}, {arousal_direction}): "
+            + "; ".join(anchor_descriptions)
+        )
+    return "\n".join(rubric_lines)
+
+
+EMOTION_WEDGE_RUBRIC = _build_emotion_wedge_rubric()
+BASELINE_SYSTEM_PROMPT = (
+    "Estimate the emotional valence and arousal expressed by the text. "
+    "Valence is -1 (very unpleasant) to +1 (very pleasant). Arousal is -1 "
+    "(very calm/low energy) to +1 (very energized/high energy). For each "
+    "estimate, report your self-assessed confidence from 0 (not confident) "
+    "to 100 (highly confident). Confidence is a subjective self-report, not "
+    "a calibrated probability. Return only JSON with numeric valence and "
+    "arousal values in [-1, 1], and numeric valence_confidence and "
+    "arousal_confidence values in [0, 100]."
+)
+CIRCUMPLEX_SYSTEM_PROMPT = (
+    "Estimate the emotional valence and arousal expressed by the supplied text. "
+    "Valence is -1 (very unpleasant) to +1 (very pleasant); arousal is -1 "
+    "(deactivated/low energy) to +1 (activated/high energy). Treat these as "
+    "coordinates on the emotion graph: angle is measured counterclockwise from "
+    "the positive valence axis, and the 8 wedges are 45 degrees wide. Use the "
+    "wedge boundaries and reference anchors below to ground your choice:\n"
+    f"{EMOTION_WEDGE_RUBRIC}\n"
+    "The 16 named anchors are on the outer radius and indicate direction at "
+    "maximum intensity, not a required score. Keep the point within radius 1 "
+    "(sqrt(valence^2 + arousal^2) <= 1); use a smaller radius for milder "
+    "emotion while preserving its direction. Choose the closest anchor as "
+    "emotion_label, or neutral when the passage expresses little or no clear "
+    "emotion. Base the label and scores only on evidence in the supplied text; "
+    "do not invent missing context.\n"
+    "Report valence_confidence and arousal_confidence separately. Confidence "
+    "measures how clearly the text supports that axis, not emotional intensity "
+    "and not a calibrated probability. Use 90-100 only for explicit, "
+    "unambiguous evidence; 70-89 for clear evidence with some nuance; 40-69 "
+    "for mixed or indirect evidence; and 0-39 for little, absent, or conflicting "
+    "evidence. Lower confidence for ambiguity, irony, mixed cues, or missing "
+    "context, even when you can make a best-estimate score. Return only JSON "
+    "with string emotion_label and numeric valence, arousal, "
+    "valence_confidence, and arousal_confidence."
+)
+SYSTEM_PROMPTS = {
+    "baseline": BASELINE_SYSTEM_PROMPT,
+    "circumplex": CIRCUMPLEX_SYSTEM_PROMPT,
+}
 
 
 def cosine_similarity(embedding_a, embedding_b):
@@ -39,8 +117,11 @@ def cosine_similarity(embedding_a, embedding_b):
     return float(np.dot(vector_a, vector_b) / (norm_a * norm_b))
 
 
-def parse_emotion_scores(response):
-    """Parse and validate ratings and confidence values from a Qwen response."""
+def parse_emotion_scores(response, method="circumplex"):
+    """Parse and validate scores for the selected scoring method."""
+    if method not in SYSTEM_PROMPTS:
+        raise ValueError(f"Unknown scoring method: {method}")
+
     match = re.search(r"\{[^{}]*\}", response, flags=re.DOTALL)
     if match is None:
         raise ValueError("Model response did not contain a JSON object")
@@ -51,6 +132,19 @@ def parse_emotion_scores(response):
         raise ValueError("Model response contained invalid JSON") from error
 
     scores = {}
+    if method == "circumplex":
+        emotion_label = result.get("emotion_label")
+        if not isinstance(emotion_label, str):
+            raise ValueError("emotion_label must be a string")
+        emotion_label = emotion_label.strip().lower()
+        if emotion_label not in VALID_EMOTION_LABELS:
+            raise ValueError(
+                f"emotion_label must be one of {sorted(VALID_EMOTION_LABELS)}"
+            )
+        scores["emotion_label"] = emotion_label
+    else:
+        scores["emotion_label"] = None
+
     for axis in ("valence", "arousal"):
         value = result.get(axis)
         if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -59,6 +153,12 @@ def parse_emotion_scores(response):
         if not math.isfinite(value) or not -1 <= value <= 1:
             raise ValueError(f"{axis} must be a finite number in [-1, 1]")
         scores[axis] = value
+
+    if (
+        method == "circumplex"
+        and math.hypot(scores["valence"], scores["arousal"]) > 1
+    ):
+        raise ValueError("The valence/arousal point must be within radius 1")
 
     for axis in ("valence_confidence", "arousal_confidence"):
         value = result.get(axis)
@@ -92,24 +192,16 @@ class Qwen3EmotionClassifier:
         self.model.to(self.device)
         self.model.eval()
 
-    def classify(self, text):
+    def classify(self, text, method="circumplex"):
         if not isinstance(text, str) or not text.strip():
             raise ValueError("text must be a non-empty string")
+        if method not in SYSTEM_PROMPTS:
+            raise ValueError(f"Unknown scoring method: {method}")
 
         messages = [
             {
                 "role": "system",
-                "content": (
-                    "Estimate the emotional valence and arousal expressed by the "
-                    "text. Valence is -1 (very unpleasant) to +1 (very pleasant). "
-                    "Arousal is -1 (very calm/low energy) to +1 "
-                    "(very energized/high energy). For each estimate, report your "
-                    "self-assessed confidence from 0 (not confident) to 100 "
-                    "(highly confident). Confidence is a subjective self-report, "
-                    "not a calibrated probability. Return only JSON with numeric "
-                    '"valence" and "arousal" values in [-1, 1], and numeric '
-                    '"valence_confidence" and "arousal_confidence" values in [0, 100].'
-                ),
+                "content": SYSTEM_PROMPTS[method],
             },
             {
                 "role": "user",
@@ -130,7 +222,7 @@ class Qwen3EmotionClassifier:
         )
         new_tokens = generated[0, inputs["input_ids"].shape[1] :]
         response = self.tokenizer.decode(new_tokens, skip_special_tokens=True)
-        return parse_emotion_scores(response)
+        return parse_emotion_scores(response, method=method)
 
     def embed_text(self, text):
         """Return a mean-pooled final-layer Qwen hidden-state embedding.
@@ -166,9 +258,11 @@ class Qwen3EmotionClassifier:
         """Compare two texts using this model's mean-pooled hidden states."""
         return cosine_similarity(self.embed_text(text_a), self.embed_text(text_b))
 
-    def classify_to_emotion(self, text, color="white", size=None, embedding=None):
+    def classify_to_emotion(
+        self, text, color="white", size=None, embedding=None, method="circumplex"
+    ):
         """Return a graph Emotion, scaling scores to [-100, 100]."""
-        scores = self.classify(text)
+        scores = self.classify(text, method=method)
         return Emotion(
             x=100 * scores["valence"],
             y=100 * scores["arousal"],
@@ -180,12 +274,16 @@ class Qwen3EmotionClassifier:
             arousal_confidence=scores["arousal_confidence"],
         )
 
-    def add_to_graph(self, text, graph, color="white", size=None, embedding=None):
+    def add_to_graph(
+        self, text, graph, color="white", size=None, embedding=None,
+        method="circumplex",
+    ):
         """Classify text and add its point to an existing EmotionGraph."""
         emotion = self.classify_to_emotion(
             text,
             color=color,
             size=size,
             embedding=embedding,
+            method=method,
         )
         return graph.add_emotion(emotion)
