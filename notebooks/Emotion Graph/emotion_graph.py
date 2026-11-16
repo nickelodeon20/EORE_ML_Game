@@ -3,7 +3,28 @@
 from collections import defaultdict
 
 import matplotlib.pyplot as plt
+import matplotlib.patheffects as path_effects
 import numpy as np
+
+
+CIRCUMPLEX_REFERENCE_EMOTIONS = (
+    ("happy", 15),
+    ("elated", 30),
+    ("excited", 60),
+    ("alert", 75),
+    ("tense", 105),
+    ("nervous", 120),
+    ("stressed", 150),
+    ("upset", 165),
+    ("sad", 195),
+    ("depressed", 210),
+    ("lethargic", 240),
+    ("fatigued", 255),
+    ("calm", 285),
+    ("relaxed", 300),
+    ("serene", 330),
+    ("contented", 345),
+)
 
 
 def confidence_to_marker_size(
@@ -154,6 +175,37 @@ class EmotionGraph:
                 [0, self.RADIUS * np.cos(angle)],
                 [0, self.RADIUS * np.sin(angle)],
                 color="darkgrey",
+            )
+
+        self.reference_emotion_points = {}
+        for label, angle_degrees in CIRCUMPLEX_REFERENCE_EMOTIONS:
+            angle = np.deg2rad(angle_degrees)
+            x = self.RADIUS * np.cos(angle)
+            y = self.RADIUS * np.sin(angle)
+            self.reference_emotion_points[label] = (float(x), float(y))
+            self.ax.scatter(
+                [x],
+                [y],
+                marker="^",
+                s=65,
+                facecolor="#ffe16b",
+                edgecolor="black",
+                linewidth=0.8,
+                zorder=8,
+            )
+            self.ax.annotate(
+                label,
+                (x, y),
+                xytext=(-10 * np.cos(angle), -10 * np.sin(angle)),
+                textcoords="offset points",
+                horizontalalignment="center",
+                verticalalignment="center",
+                color="white",
+                fontsize=8,
+                path_effects=[
+                    path_effects.withStroke(linewidth=2, foreground="black")
+                ],
+                zorder=9,
             )
 
         self.ax.set_xlim(-110, 110)
