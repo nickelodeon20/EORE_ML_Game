@@ -23,6 +23,29 @@ REFERENCE_EMOTION_LABELS = frozenset(
     label for label, _ in CIRCUMPLEX_REFERENCE_EMOTIONS
 )
 VALID_EMOTION_LABELS = REFERENCE_EMOTION_LABELS | {"neutral"}
+EMOTION_LABEL_DESCRIPTIONS = {
+    "happy": "cheerful, pleased, and positive",
+    "elated": "euphoric and intensely joyful",
+    "excited": "enthusiastic, eager, and highly energized",
+    "alert": "attentive, watchful, and ready to respond",
+    "tense": "strained, uneasy, and unable to relax",
+    "nervous": "worried, apprehensive, and uneasy",
+    "stressed": "overwhelmed or pressured by demands",
+    "upset": "distressed, troubled, or emotionally unsettled",
+    "sad": "sorrowful, unhappy, or disappointed",
+    "depressed": "deeply low, hopeless, or emotionally heavy",
+    "lethargic": "sluggish, listless, and low in energy",
+    "fatigued": "tired, weary, and exhausted",
+    "calm": "peaceful, composed, and low in energy",
+    "relaxed": "at ease, comfortable, and free of tension",
+    "serene": "deeply tranquil, still, and undisturbed",
+    "contented": "satisfied, comfortable, and quietly pleased",
+}
+LABEL_CONFIDENCE_MARGIN_SCALE = 0.1
+
+
+class InvalidModelResponseError(ValueError):
+    """Raised when a generated response is malformed or contains invalid scores."""
 
 
 def _build_emotion_wedge_rubric():
@@ -117,6 +140,71 @@ def cosine_similarity(embedding_a, embedding_b):
     return float(np.dot(vector_a, vector_b) / (norm_a * norm_b))
 
 
+def closest_emotion_label(text_embedding, label_embeddings):
+    """Choose the closest label using cosine similarity and a margin heuristic."""
+    if (
+        not isinstance(label_embeddings, dict)
+        or set(label_embeddings) != REFERENCE_EMOTION_LABELS
+    ):
+        raise ValueError("Label embeddings must contain exactly the 16 reference labels")
+
+    ranked = sorted(
+        (
+            (label, cosine_similarity(text_embedding, label_embeddings[label]))
+            for label in sorted(REFERENCE_EMOTION_LABELS)
+        ),
+        key=lambda item: (-item[1], item[0]),
+    )
+    closest_label, closest_cosine = ranked[0]
+    margin = closest_cosine - ranked[1][1]
+    confidence = (
+        100
+        * np.clip(closest_cosine, 0, 1)
+        * np.clip(margin / LABEL_CONFIDENCE_MARGIN_SCALE, 0, 1)
+    )
+    return {
+        "closest_label": closest_label,
+        "closest_label_cosine": closest_cosine,
+        "closest_label_margin": margin,
+        "closest_label_confidence": float(confidence),
+    }
+
+
+def confidence_weighted_emotion_scores(scores):
+    """Shrink uncertain axes toward neutral and report normalized intensity."""
+    fields = ("valence", "arousal", "valence_confidence", "arousal_confidence")
+    if any(
+        isinstance(scores[field], bool)
+        or not isinstance(scores[field], (int, float, np.number))
+        for field in fields
+    ):
+        raise ValueError("Emotion scores and confidences must be numeric")
+    valence, arousal, valence_confidence, arousal_confidence = (
+        float(scores[field]) for field in fields
+    )
+    values = (valence, arousal, valence_confidence, arousal_confidence)
+    if not all(math.isfinite(value) for value in values):
+        raise ValueError("Emotion scores and confidences must be finite")
+    if not -1 <= valence <= 1 or not -1 <= arousal <= 1:
+        raise ValueError("Valence and arousal must be in [-1, 1]")
+    if not 0 <= valence_confidence <= 100 or not 0 <= arousal_confidence <= 100:
+        raise ValueError("Axis confidences must be in [0, 100]")
+
+    weighted_valence = valence * valence_confidence / 100
+    weighted_arousal = arousal * arousal_confidence / 100
+    intensity_scale = math.sqrt(2)
+    return {
+        "raw_valence": valence,
+        "raw_arousal": arousal,
+        "valence": weighted_valence,
+        "arousal": weighted_arousal,
+        "intensity_raw": math.hypot(valence, arousal) / intensity_scale,
+        "intensity_confidence_adjusted": (
+            math.hypot(weighted_valence, weighted_arousal) / intensity_scale
+        ),
+    }
+
+
 def parse_emotion_scores(response, method="circumplex"):
     """Parse and validate scores for the selected scoring method."""
     if method not in SYSTEM_PROMPTS:
@@ -124,21 +212,21 @@ def parse_emotion_scores(response, method="circumplex"):
 
     match = re.search(r"\{[^{}]*\}", response, flags=re.DOTALL)
     if match is None:
-        raise ValueError("Model response did not contain a JSON object")
+        raise InvalidModelResponseError("Model response did not contain a JSON object")
 
     try:
         result = json.loads(match.group())
     except json.JSONDecodeError as error:
-        raise ValueError("Model response contained invalid JSON") from error
+        raise InvalidModelResponseError("Model response contained invalid JSON") from error
 
     scores = {}
     if method == "circumplex":
         emotion_label = result.get("emotion_label")
         if not isinstance(emotion_label, str):
-            raise ValueError("emotion_label must be a string")
+            raise InvalidModelResponseError("emotion_label must be a string")
         emotion_label = emotion_label.strip().lower()
         if emotion_label not in VALID_EMOTION_LABELS:
-            raise ValueError(
+            raise InvalidModelResponseError(
                 f"emotion_label must be one of {sorted(VALID_EMOTION_LABELS)}"
             )
         scores["emotion_label"] = emotion_label
@@ -148,25 +236,41 @@ def parse_emotion_scores(response, method="circumplex"):
     for axis in ("valence", "arousal"):
         value = result.get(axis)
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ValueError(f"{axis} must be a number")
-        value = float(value)
+            raise InvalidModelResponseError(f"{axis} must be a number")
+        try:
+            value = float(value)
+        except OverflowError as error:
+            raise InvalidModelResponseError(
+                f"{axis} must be a finite number in [-1, 1]"
+            ) from error
         if not math.isfinite(value) or not -1 <= value <= 1:
-            raise ValueError(f"{axis} must be a finite number in [-1, 1]")
+            raise InvalidModelResponseError(
+                f"{axis} must be a finite number in [-1, 1]"
+            )
         scores[axis] = value
 
     if (
         method == "circumplex"
         and math.hypot(scores["valence"], scores["arousal"]) > 1
     ):
-        raise ValueError("The valence/arousal point must be within radius 1")
+        raise InvalidModelResponseError(
+            "The valence/arousal point must be within radius 1"
+        )
 
     for axis in ("valence_confidence", "arousal_confidence"):
         value = result.get(axis)
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ValueError(f"{axis} must be a number")
-        value = float(value)
+            raise InvalidModelResponseError(f"{axis} must be a number")
+        try:
+            value = float(value)
+        except OverflowError as error:
+            raise InvalidModelResponseError(
+                f"{axis} must be a finite number in [0, 100]"
+            ) from error
         if not math.isfinite(value) or not 0 <= value <= 100:
-            raise ValueError(f"{axis} must be a finite number in [0, 100]")
+            raise InvalidModelResponseError(
+                f"{axis} must be a finite number in [0, 100]"
+            )
         scores[axis] = value
     return scores
 
@@ -253,6 +357,15 @@ class Qwen3EmotionClassifier:
             embedding = (token_embeddings * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1)
 
         return embedding[0].detach().float().cpu().numpy()
+
+    def embed_emotion_label_prototypes(self):
+        """Embed descriptions for the 16 circumplex reference emotion labels."""
+        if set(EMOTION_LABEL_DESCRIPTIONS) != REFERENCE_EMOTION_LABELS:
+            raise ValueError("Emotion label descriptions must match the 16 reference labels")
+        return {
+            label: self.embed_text(f"An emotion that feels {description}.")
+            for label, description in EMOTION_LABEL_DESCRIPTIONS.items()
+        }
 
     def embedding_cosine_similarity(self, text_a, text_b):
         """Compare two texts using this model's mean-pooled hidden states."""
