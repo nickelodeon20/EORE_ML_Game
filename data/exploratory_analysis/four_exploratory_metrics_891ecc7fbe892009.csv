@@ -1,0 +1,3 @@
+run_tag,run_id,cluster_radius,global_spearman_embedding_vs_emotion_proximity,within_cluster_spearman_embedding_vs_emotion_proximity,median_cluster_semantic_cohesion_lift,median_top3_neighbor_emotion_distance_delta
+literary_sentences_2000_n400_seed43_model-qwen-qwen3-0.6b-fb68f5a6_method-embedding_prompt-va-confidence-v1-nearest-label-prototypes-v1-7a70818f_runs1,1,3,0.08867424875976859,-0.03840352732476385,0.004175661058630653,0.0
+literary_sentences_2000_n400_seed43_model-qwen-qwen3-0.6b-fb68f5a6_method-embedding_prompt-va-confidence-v1-nearest-label-prototypes-v1-7a70818f_runs1,1,8,0.08867424875976859,-0.09881469443329573,0.006941707053699786,0.0
