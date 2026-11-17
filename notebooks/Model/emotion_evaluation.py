@@ -1,5 +1,6 @@
 """Evaluation helpers for Qwen emotion predictions and hand-labeled examples."""
 
+import hashlib
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -102,8 +103,9 @@ def run_exploratory_analysis(
     embedding_similarity = normalized_embeddings @ normalized_embeddings.T
 
     metric_rows = []
-    output_dir = Path(project_root) / "data" / f"{run_tag}_cluster_analysis"
+    output_dir = Path(project_root) / "data" / "exploratory_analysis"
     output_dir.mkdir(parents=True, exist_ok=True)
+    run_tag_hash = hashlib.sha256(str(run_tag).encode("utf-8")).hexdigest()[:16]
     color_map = plt.get_cmap("tab20")
 
     for run_id in run_ids:
@@ -169,6 +171,7 @@ def run_exploratory_analysis(
             )
             metric_rows.append(
                 {
+                    "run_tag": str(run_tag),
                     "run_id": run_id,
                     "cluster_radius": radius,
                     "global_spearman_embedding_vs_emotion_proximity": global_rho,
@@ -243,7 +246,7 @@ def run_exploratory_analysis(
             graph.show_interactive()
 
     metrics_df = pd.DataFrame(metric_rows)
-    metrics_path = output_dir / "four_exploratory_metrics.csv"
+    metrics_path = output_dir / f"four_exploratory_metrics_{run_tag_hash}.csv"
     metrics_df.to_csv(metrics_path, index=False)
     print("Four exploratory metrics (descriptive; not ground-truth accuracy):")
     display(metrics_df)
