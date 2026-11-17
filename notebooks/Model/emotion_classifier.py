@@ -275,6 +275,124 @@ def parse_emotion_scores(response, method="circumplex"):
     return scores
 
 
+def _validate_guidance_scores(scores, description):
+    if not isinstance(scores, dict):
+        raise TypeError(f"{description} must be a mapping of valence and arousal")
+
+    validated = {}
+    for axis in ("valence", "arousal"):
+        value = scores.get(axis)
+        if isinstance(value, (bool, np.bool_)) or not isinstance(
+            value, (int, float, np.number)
+        ):
+            raise ValueError(f"{description} {axis} must be numeric")
+        value = float(value)
+        if not math.isfinite(value) or not -1 <= value <= 1:
+            raise ValueError(f"{description} {axis} must be finite and in [-1, 1]")
+        validated[axis] = value
+    return validated
+
+
+def _build_ridge_guidance_messages(
+    text,
+    ridge_scores,
+    reference_examples,
+    method="circumplex",
+):
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("text must be a non-empty string")
+    if method not in SYSTEM_PROMPTS:
+        raise ValueError(f"Unknown scoring method: {method}")
+    if not isinstance(reference_examples, (list, tuple)) or len(reference_examples) > 3:
+        raise ValueError("Provide a list of zero to three training examples")
+
+    validated_ridge_scores = _validate_guidance_scores(
+        ridge_scores,
+        "Ridge estimate",
+    )
+    serialized_examples = []
+    target_text_key = text.strip().casefold()
+    for index, example in enumerate(reference_examples, start=1):
+        if not isinstance(example, dict):
+            raise TypeError(f"Training example {index} must be a mapping")
+        example_text = example.get("text")
+        if not isinstance(example_text, str) or not example_text.strip():
+            raise ValueError(f"Training example {index} must include non-empty text")
+        if example_text.strip().casefold() == target_text_key:
+            raise ValueError("A training example must not duplicate the target text")
+        human_scores = _validate_guidance_scores(
+            example,
+            f"Training example {index}",
+        )
+        serialized_examples.append(
+            {
+                "text": example_text.strip(),
+                "human_valence": human_scores["valence"],
+                "human_arousal": human_scores["arousal"],
+            }
+        )
+
+    context = {
+        "ridge_candidate_estimate": validated_ridge_scores,
+        "similar_human_labeled_training_examples": serialized_examples,
+    }
+    guided_system_prompt = (
+        SYSTEM_PROMPTS[method]
+        +         "\n\nA Ridge candidate estimate and up to three similar human-labeled "
+        "training examples may be supplied as calibration references. They may be "
+        "wrong. Use the examples to understand how the human labeler applies "
+        "the scale, but independently judge the target text and override the "
+        "Ridge estimate when the text supports a different score. The "
+        "references do not describe the target text."
+    )
+    user_content = (
+        "/no_think\n"
+        "Calibration references (JSON):\n"
+        f"{json.dumps(context, ensure_ascii=False)}\n"
+        "Target text (JSON string):\n"
+        f"{json.dumps(text, ensure_ascii=False)}"
+    )
+    return [
+        {"role": "system", "content": guided_system_prompt},
+        {"role": "user", "content": user_content},
+    ]
+
+
+def _generate_emotion_scores(classifier, messages, method):
+    prompt = classifier.tokenizer.apply_chat_template(
+        messages,
+        tokenize=False,
+        add_generation_prompt=True,
+    )
+    inputs = classifier.tokenizer(prompt, return_tensors="pt").to(classifier.device)
+    generated = classifier.model.generate(
+        **inputs,
+        max_new_tokens=classifier.max_new_tokens,
+        do_sample=False,
+        pad_token_id=classifier.tokenizer.eos_token_id,
+    )
+    new_tokens = generated[0, inputs["input_ids"].shape[1] :]
+    response = classifier.tokenizer.decode(new_tokens, skip_special_tokens=True)
+    return parse_emotion_scores(response, method=method)
+
+
+def classify_with_ridge_guidance(
+    classifier,
+    text,
+    ridge_scores,
+    reference_examples,
+    method="circumplex",
+):
+    """Classify text with Ridge scores and training-only human examples as context."""
+    messages = _build_ridge_guidance_messages(
+        text,
+        ridge_scores,
+        reference_examples,
+        method=method,
+    )
+    return _generate_emotion_scores(classifier, messages, method)
+
+
 class Qwen3EmotionClassifier:
     """Run local Qwen 3 inference and map scores to the EmotionGraph scale."""
 
@@ -312,21 +430,7 @@ class Qwen3EmotionClassifier:
                 "content": f"/no_think\nText to classify:\n{text}",
             },
         ]
-        prompt = self.tokenizer.apply_chat_template(
-            messages,
-            tokenize=False,
-            add_generation_prompt=True,
-        )
-        inputs = self.tokenizer(prompt, return_tensors="pt").to(self.device)
-        generated = self.model.generate(
-            **inputs,
-            max_new_tokens=self.max_new_tokens,
-            do_sample=False,
-            pad_token_id=self.tokenizer.eos_token_id,
-        )
-        new_tokens = generated[0, inputs["input_ids"].shape[1] :]
-        response = self.tokenizer.decode(new_tokens, skip_special_tokens=True)
-        return parse_emotion_scores(response, method=method)
+        return _generate_emotion_scores(self, messages, method)
 
     def embed_text(self, text):
         """Return a mean-pooled final-layer Qwen hidden-state embedding.

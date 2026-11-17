@@ -20,6 +20,56 @@ MIN_CLUSTER_SIZE = 50
 TOP_ERROR_COUNT = 20
 
 
+def display_readable_table(frame):
+    styles = [
+        {
+            "selector": "table",
+            "props": [
+                ("border-collapse", "collapse"),
+                ("background-color", "#f7f9fc"),
+                ("color", "#17212b"),
+                ("color-scheme", "light"),
+                ("font-family", "Arial, sans-serif"),
+            ],
+        },
+        {
+            "selector": "thead th",
+            "props": [
+                ("background-color", "#244261"),
+                ("color", "#ffffff"),
+                ("font-weight", "bold"),
+                ("border", "1px solid #cbd5e1"),
+                ("padding", "6px 8px"),
+            ],
+        },
+        {
+            "selector": "tbody td",
+            "props": [
+                ("background-color", "#f7f9fc"),
+                ("color", "#17212b"),
+                ("border", "1px solid #cbd5e1"),
+                ("padding", "6px 8px"),
+            ],
+        },
+        {
+            "selector": "tbody tr:nth-child(even) td",
+            "props": [
+                ("background-color", "#e8eef5"),
+                ("color", "#17212b"),
+            ],
+        },
+        {
+            "selector": "tbody th",
+            "props": [
+                ("background-color", "#dbe5ef"),
+                ("color", "#17212b"),
+                ("border", "1px solid #cbd5e1"),
+            ],
+        },
+    ]
+    display(frame.style.set_table_styles(styles))
+
+
 def _spearman_correlation(left, right):
     left = np.asarray(left, dtype=float)
     right = np.asarray(right, dtype=float)
@@ -266,7 +316,7 @@ def run_exploratory_analysis(
     metrics_df.to_csv(metrics_path, index=False)
     if display_metrics:
         print("Four exploratory metrics (descriptive; not ground-truth accuracy):")
-        display(metrics_df)
+        display_readable_table(metrics_df)
     print(f"Exploratory metrics saved to: {metrics_path}")
     return metrics_df, analysis_ids
 
@@ -308,8 +358,10 @@ def run_semi_supervised_ridge(
     pseudo_label_weight=0.25,
     project_root=None,
     run_tag="semi-supervised",
+    test_statement_ids=None,
+    show_outputs=True,
 ):
-    """Train Ridge models on human labels, iteratively add stable pseudo-labels, and test."""
+    """Train Ridge models, add stable pseudo-labels, and evaluate a held-out label set."""
     labeled = labels_df.copy(deep=True)
     required_labeled = {"statement_id", "text", "valence", "arousal"}
     missing_labeled = required_labeled - set(labeled.columns)
@@ -386,10 +438,29 @@ def run_semi_supervised_ridge(
     if unlabeled.empty:
         raise ValueError("At least one unlabeled example is required")
 
-    rng = np.random.default_rng(random_seed)
-    split_indices = rng.permutation(len(labeled))
-    test_indices = split_indices[:holdout_size]
-    train_indices = split_indices[holdout_size:]
+    if test_statement_ids is None:
+        rng = np.random.default_rng(random_seed)
+        split_indices = rng.permutation(len(labeled))
+        test_indices = split_indices[:holdout_size]
+        train_indices = split_indices[holdout_size:]
+    else:
+        test_statement_ids = [str(value) for value in test_statement_ids]
+        if (
+            not test_statement_ids
+            or len(test_statement_ids) != len(set(test_statement_ids))
+            or not set(test_statement_ids).issubset(set(labeled["statement_id"]))
+        ):
+            raise ValueError(
+                "test_statement_ids must be a non-empty unique subset of labeled IDs"
+            )
+        if len(test_statement_ids) != holdout_size:
+            raise ValueError(
+                "The number of test_statement_ids must match holdout_size"
+            )
+        test_mask = labeled["statement_id"].isin(test_statement_ids).to_numpy()
+        test_indices = np.flatnonzero(test_mask)
+        train_indices = np.flatnonzero(~test_mask)
+        rng = np.random.default_rng(random_seed)
     train_labels = labeled.iloc[train_indices].reset_index(drop=True)
     test_labels = (
         labeled.iloc[test_indices]
@@ -690,69 +761,70 @@ def run_semi_supervised_ridge(
         pseudo_labels_df.to_csv(result_paths["pseudo_labels"], index=False)
         final_predictions_df.to_csv(result_paths["all_predictions"], index=False)
 
-    print(
-        f"Semi-supervised split: {len(train_labels)} human-labeled train, "
-        f"{len(test_labels)} held-out test, {len(unlabeled)} unlabeled pool."
-    )
-    print(
-        "Bootstrap ensemble spread ranks pseudo-label stability; it is a relative "
-        "uncertainty signal, not a calibrated probability."
-    )
-    display(pseudo_summary_df)
-    display(metrics_df)
-    print("All held-out test examples:")
-    display(test_predictions_df)
+    if show_outputs:
+        print(
+            f"Semi-supervised split: {len(train_labels)} human-labeled train, "
+            f"{len(test_labels)} held-out test, {len(unlabeled)} unlabeled pool."
+        )
+        print(
+            "Bootstrap ensemble spread ranks pseudo-label stability; it is a relative "
+            "uncertainty signal, not a calibrated probability."
+        )
+        display_readable_table(pseudo_summary_df)
+        display_readable_table(metrics_df)
+        print("All held-out test examples:")
+        display_readable_table(test_predictions_df)
 
-    x_positions = np.arange(len(test_predictions_df))
-    fig, axes_plot = plt.subplots(
-        2,
-        1,
-        figsize=(16, 10),
-        sharex=True,
-        constrained_layout=True,
-    )
-    for ax, axis in zip(axes_plot, axes):
-        ax.plot(
-            x_positions,
-            test_predictions_df[f"human_{axis}"],
-            marker="o",
-            label="Human label",
+        x_positions = np.arange(len(test_predictions_df))
+        fig, axes_plot = plt.subplots(
+            2,
+            1,
+            figsize=(16, 10),
+            sharex=True,
+            constrained_layout=True,
         )
-        ax.plot(
-            x_positions,
-            test_predictions_df[f"initial_ridge_{axis}"],
-            marker="s",
-            label="Initial Ridge (80 labels)",
-        )
-        ax.plot(
-            x_positions,
-            test_predictions_df[f"semisupervised_ridge_{axis}"],
-            marker="^",
-            label="Semi-supervised Ridge",
-        )
-        qwen_column = f"qwen_{axis}"
-        if qwen_column in test_predictions_df:
-            ax.scatter(
+        for ax, axis in zip(axes_plot, axes):
+            ax.plot(
                 x_positions,
-                test_predictions_df[qwen_column],
-                marker="x",
-                label="Frozen Qwen",
+                test_predictions_df[f"human_{axis}"],
+                marker="o",
+                label="Human label",
             )
-        ax.set_ylabel(axis.capitalize())
-        ax.set_ylim(-1.05, 1.05)
-        ax.grid(alpha=0.25)
-        ax.legend(loc="best")
-    axes_plot[-1].set_xticks(x_positions)
-    axes_plot[-1].set_xticklabels(
-        test_predictions_df["statement_id"],
-        rotation=60,
-        ha="right",
-    )
-    axes_plot[-1].set_xlabel("Held-out statement ID (all test examples shown)")
-    fig.suptitle("Human labels vs. initial and semi-supervised predictions")
-    plt.show()
+            ax.plot(
+                x_positions,
+                test_predictions_df[f"initial_ridge_{axis}"],
+                marker="s",
+                label="Initial Ridge (80 labels)",
+            )
+            ax.plot(
+                x_positions,
+                test_predictions_df[f"semisupervised_ridge_{axis}"],
+                marker="^",
+                label="Semi-supervised Ridge",
+            )
+            qwen_column = f"qwen_{axis}"
+            if qwen_column in test_predictions_df:
+                ax.scatter(
+                    x_positions,
+                    test_predictions_df[qwen_column],
+                    marker="x",
+                    label="Frozen Qwen",
+                )
+            ax.set_ylabel(axis.capitalize())
+            ax.set_ylim(-1.05, 1.05)
+            ax.grid(alpha=0.25)
+            ax.legend(loc="best")
+        axes_plot[-1].set_xticks(x_positions)
+        axes_plot[-1].set_xticklabels(
+            test_predictions_df["statement_id"],
+            rotation=60,
+            ha="right",
+        )
+        axes_plot[-1].set_xlabel("Held-out statement ID (all test examples shown)")
+        fig.suptitle("Human labels vs. initial and semi-supervised predictions")
+        plt.show()
 
-    if result_paths:
+    if show_outputs and result_paths:
         print("Semi-supervised outputs:")
         for output_name, output_path in result_paths.items():
             print(f"  {output_name}: {output_path}")
@@ -975,7 +1047,7 @@ def run_hand_label_evaluation(scored_df, project_root, labels_df=None):
     metrics_df = pd.DataFrame(metric_rows)
     if not metrics_df.empty:
         print("Lower RMSE/MAE are better; higher CCC means stronger agreement.")
-        display(metrics_df)
+        display_readable_table(metrics_df)
 
     evaluation_run_ids = sorted(usable["run_id"].astype(int).unique())
     evaluation_run_id = evaluation_run_ids[0] if evaluation_run_ids else None
@@ -1079,7 +1151,7 @@ def run_hand_label_evaluation(scored_df, project_root, labels_df=None):
         fig.suptitle(f"Interactive top-error examples for Qwen run {evaluation_run_id}")
         plt.show()
         print("Top-20 examples per axis (largest absolute raw-prediction errors):")
-        display(
+        display_readable_table(
             pd.concat(top_rows, ignore_index=True)[
                 [
                     join_key,
