@@ -1,0 +1,3 @@
+run_tag,run_id,cluster_radius,global_spearman_embedding_vs_emotion_proximity,within_cluster_spearman_embedding_vs_emotion_proximity,median_cluster_semantic_cohesion_lift,median_top3_neighbor_emotion_distance_delta
+labeled_emotions_100_n500_seed44_model-qwen-qwen3-0.6b-fb68f5a6_method-baseline_prompt-va-confidence-v1-3a7460fc_runs1-qwen-frozen,1,3,0.1021625663479904,,0.005661387642936888,0.0
+labeled_emotions_100_n500_seed44_model-qwen-qwen3-0.6b-fb68f5a6_method-baseline_prompt-va-confidence-v1-3a7460fc_runs1-qwen-frozen,1,8,0.1021625663479904,,0.005661387642936888,0.0
